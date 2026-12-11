@@ -16,10 +16,12 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import threading
 from collections import deque
+from logging.handlers import RotatingFileHandler
 from contextlib import asynccontextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -171,11 +173,30 @@ class LogEntry(BaseModel):
 _logs: deque[LogEntry] = deque(maxlen=200)
 _lock = threading.Lock()
 
+# 같은 로그를 파일에도 남긴다(재시작해도 남도록). logs/myaisky.log · 1MB씩 5개까지 돌려 쓴다. logs/ 는 git 에 올리지 않는다
+LOG_DIR = BASE_DIR.parent / "logs"
+_file_log = logging.getLogger("myaisky")
+_file_log.propagate = False
+if not _file_log.handlers:
+    try:
+        LOG_DIR.mkdir(exist_ok=True)
+        _h = RotatingFileHandler(LOG_DIR / "myaisky.log", maxBytes=1_000_000, backupCount=5, encoding="utf-8")
+        _h.setFormatter(logging.Formatter("%(message)s"))
+        _file_log.addHandler(_h)
+        _file_log.setLevel(logging.INFO)
+    except OSError:
+        pass  # 파일 로그를 못 쓰면 메모리 로그만 쓴다
+
 
 def log(agent: str, level: str, message: str) -> None:
+    now = datetime.now(KST)
     with _lock:
-        _logs.append(LogEntry(time=datetime.now(KST).strftime("%H:%M:%S"),
+        _logs.append(LogEntry(time=now.strftime("%H:%M:%S"),
                               agent=agent, level=level, message=message))
+    try:
+        _file_log.info(f"{now:%Y-%m-%d %H:%M:%S} [{level}] {agent}: {message}")
+    except Exception:  # noqa: BLE001  파일 로그 실패가 서비스를 멈추면 안 된다
+        pass
 
 
 # ── 기상청 단기예보 조회서비스 ────────────────────────────────
@@ -499,11 +520,13 @@ def build_report(w: WeatherData) -> str:
 
 # ── FastAPI ─────────────────────────────────────────────────
 _stop = threading.Event()
+_collector_state: dict = {"thread": None, "last_run": None}
 
 
 def _collector() -> None:
     """서버가 켜져 있는 동안 10분마다 기상청 데이터를 받아 DB 에 적재한다."""
     while not _stop.is_set():
+        _collector_state["last_run"] = datetime.now(KST)
         try:
             get_weather(force=True)
         except Exception as e:  # noqa: BLE001
@@ -517,7 +540,9 @@ async def lifespan(_app: FastAPI):
     log("System", "OK", f"myAISky 서버 시작 · DB {db.DB_PATH.name} 준비 · 24/7 Sandbox Active")
     log("Scheduler", "INFO", f"자동 수집 시작 · {COLLECT_SECONDS // 60}분 간격")
     _stop.clear()
-    threading.Thread(target=_collector, name="kma-collector", daemon=True).start()
+    t = threading.Thread(target=_collector, name="kma-collector", daemon=True)
+    _collector_state["thread"] = t
+    t.start()
     yield
     _stop.set()
 
@@ -610,7 +635,16 @@ def api_stats():
     up = datetime.now(KST) - _stats["started"]
     return {"syncs": _stats["syncs"], "failures": _stats["failures"], "reports": _stats["reports"],
             "uptime_minutes": int(up.total_seconds() // 60), "kma_key": bool(KMA_KEY),
-            "db_rows": db.count_logs()}
+            "db_rows": db.count_logs(), **_collector_status()}
+
+
+def _collector_status() -> dict:
+    """수집 스레드가 살아 있는지, 마지막으로 돈 시각, 늦어졌는지(간격의 1.5배 넘게 안 돎)."""
+    t, last = _collector_state["thread"], _collector_state["last_run"]
+    late = last is not None and (datetime.now(KST) - last).total_seconds() > COLLECT_SECONDS * 1.5
+    return {"collector_alive": bool(t and t.is_alive()),
+            "collector_last_run": last.isoformat(timespec="seconds") if last else None,
+            "collector_late": late}
 
 
 # ── SQLite 적재 기록 ─────────────────────────────────────────
