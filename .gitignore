@@ -1,7 +1,15 @@
-# 비밀 값
+# 비밀 키·환경 변수
 .env
-# DB·로그
-*.db
-*.log
+.env.*
+*.key
+secrets*
+
+# 파이썬
 __pycache__/
+*.pyc
 .venv/
+venv/
+
+# 로그·임시
+*.log
+logs/
