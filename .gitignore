@@ -1,0 +1,7 @@
+# 비밀 값
+.env
+# DB·로그
+*.db
+*.log
+__pycache__/
+.venv/
