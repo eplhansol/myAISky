@@ -122,7 +122,7 @@ except (OSError, ValueError, KeyError):
 KMA_KEY = os.getenv("KMA_SERVICE_KEY", "").strip()
 KMA_BASE_URL = os.getenv("KMA_BASE_URL", "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0").rstrip("/")
 CACHE_SECONDS = 600     # 같은 데이터를 10분 안에 다시 받지 않는다
-COLLECT_SECONDS = 600   # 백그라운드 자동 수집 간격
+COLLECT_SECONDS = max(10, int(os.getenv("MYAISKY_COLLECT_SECONDS", "600")))  # 백그라운드 자동 수집 간격(초)
 HTTP_TIMEOUT = 8
 
 
@@ -193,6 +193,7 @@ def log(agent: str, level: str, message: str) -> None:
     with _lock:
         _logs.append(LogEntry(time=now.strftime("%H:%M:%S"),
                               agent=agent, level=level, message=message))
+    print(f"[{now:%H:%M:%S}] {level:<5} {agent:<14} {message}", flush=True)  # 터미널에도 찍는다
     try:
         _file_log.info(f"{now:%Y-%m-%d %H:%M:%S} [{level}] {agent}: {message}")
     except Exception:  # noqa: BLE001  파일 로그 실패가 서비스를 멈추면 안 된다
@@ -524,11 +525,12 @@ _collector_state: dict = {"thread": None, "last_run": None}
 
 
 def _collector() -> None:
-    """서버가 켜져 있는 동안 10분마다 기상청 데이터를 받아 DB 에 적재한다."""
+    """서버가 켜져 있는 동안 COLLECT_SECONDS 마다 기상청 데이터를 받아 DB 에 적재한다."""
     while not _stop.is_set():
         _collector_state["last_run"] = datetime.now(KST)
         try:
             get_weather(force=True)
+            log("Scheduler", "INFO", f"DB 누적 {db.count_logs()}건 · 다음 수집 {COLLECT_SECONDS}초 뒤")
         except Exception as e:  # noqa: BLE001
             log("Scheduler", "ERROR", f"자동 수집 실패: {e.__class__.__name__}")
         _stop.wait(COLLECT_SECONDS)
@@ -538,7 +540,7 @@ def _collector() -> None:
 async def lifespan(_app: FastAPI):
     db.init_db()
     log("System", "OK", f"myAISky 서버 시작 · DB {db.DB_PATH.name} 준비 · 24/7 Sandbox Active")
-    log("Scheduler", "INFO", f"자동 수집 시작 · {COLLECT_SECONDS // 60}분 간격")
+    log("Scheduler", "INFO", f"자동 수집 시작 · {COLLECT_SECONDS}초 간격")
     _stop.clear()
     t = threading.Thread(target=_collector, name="kma-collector", daemon=True)
     _collector_state["thread"] = t
