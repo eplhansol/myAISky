@@ -13,3 +13,9 @@ venv/
 # 로그·임시
 *.log
 logs/
+
+# SQLite 데이터베이스(서버가 자동 생성)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>myAISky · AI Weather & Agent Monitoring</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>my<span>AI</span>Sky</h1>
+      <div class="sub">AI Weather &amp; Agent Monitoring Dashboard</div>
+    </div>
+    <div class="badge"><span class="dot"></span>24/7 Sandbox Active</div>
+  </header>
+
+  <section class="stats">
+    <div class="card stat"><div class="label">현재 기온</div><div class="value" id="s-temp">–</div><div class="hint" id="s-loc">불러오는 중</div></div>
+    <div class="card stat"><div class="label">습도</div><div class="value" id="s-hum">–</div><div class="hint">상대습도</div></div>
+    <div class="card stat"><div class="label">풍속</div><div class="value" id="s-wind">–</div><div class="hint">지상 10m</div></div>
+    <div class="card stat"><div class="label">동기화</div><div class="value" id="s-sync">–</div><div class="hint" id="s-src">데이터 소스</div></div>
+  </section>
+
+  <section class="main">
+    <div class="card">
+      <h2>실시간 기상 분석 <em id="obs">–</em></h2>
+      <div class="now">
+        <div class="icon" id="w-icon">🌤️</div>
+        <div>
+          <div class="temp" id="w-temp">–</div>
+        </div>
+        <div>
+          <div class="cond" id="w-cond">–</div>
+          <div class="meta" id="w-meta">–</div>
+        </div>
+      </div>
+      <div class="chart">
+        <h2 style="margin:0 0 6px">온도 트렌드 <em>지난 12시간 · 앞으로 12시간</em></h2>
+        <svg id="chart" viewBox="0 0 640 190" preserveAspectRatio="none"></svg>
+      </div>
+      <div class="insight" id="insight">분석 대기 중</div>
+    </div>
+
+    <div class="card logs">
+      <h2>AI 에이전트 실시간 로그 <em id="log-count">0건</em></h2>
+      <div class="logbox" id="logbox"></div>
+    </div>
+  </section>
+
+  <section class="card control">
+    <div>
+      <div class="title">Manual Control Panel</div>
+      <div class="desc">데이터를 지금 다시 받거나 현재 상태로 리포트를 만듭니다.</div>
+    </div>
+    <div class="btns">
+      <button id="btn-sync" class="primary">데이터 동기화</button>
+      <button id="btn-report">리포트 생성</button>
+    </div>
+  </section>
+  <div id="report"></div>
+</div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>
