@@ -9,7 +9,9 @@ tools: Read, Grep, Bash
 ## 프로젝트 사실
 - 서버 `http://127.0.0.1:8000` (FastAPI). 백그라운드 스레드 `kma-collector`가 600초마다 `get_weather(force=True)` → 새 관측분이면 DB에 한 줄
 - 기상청 초단기실황은 **매시 정각 관측, 약 40분 뒤 발표**다. 그래서 DB 행은 10분마다가 아니라 **한 시간에 한 줄** 늘어나는 것이 정상이다
-- 메모리 로그 `GET /api/logs?limit=200`, 통계 `GET /api/stats`(`syncs`·`failures`·`uptime_minutes`·`kma_key`·`db_rows`)
+- 메모리 로그 `GET /api/logs?limit=200`, 통계 `GET /api/stats`(`syncs`·`failures`·`uptime_minutes`·`kma_key`·`db_rows`·`collector_alive`·`collector_last_run`·`collector_late`)
+- 같은 로그가 파일 `logs/myaisky.log`(1MB×5개 순환)에도 남는다 — 재시작 전 이력·24시간 박동 간격은 이 파일로 본다
+- 운영 서버는 `--reload` 없이 `.venv` 파이썬으로, Claude 세션과 떨어진 숨은 창에서 돈다. `collector_alive`가 false거나 `collector_late`가 true면 위험
 - DB `backend/weather_logs.db`, 표 `weather_logs(id, temperature, condition, timestamp, grid, area)`. timestamp는 KST ISO(`2026-12-11T10:00:00+09:00`)
 - 1~5번 행은 기상청 연동 전 값이라(2·3번은 grid 없음) 이상값 판단에서 뺀다
 
