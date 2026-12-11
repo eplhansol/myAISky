@@ -193,7 +193,10 @@ def log(agent: str, level: str, message: str) -> None:
     with _lock:
         _logs.append(LogEntry(time=now.strftime("%H:%M:%S"),
                               agent=agent, level=level, message=message))
-    print(f"[{now:%H:%M:%S}] {level:<5} {agent:<14} {message}", flush=True)  # 터미널에도 찍는다
+    try:
+        print(f"[{now:%H:%M:%S}] {level:<5} {agent:<14} {message}", flush=True)  # 터미널에도 찍는다
+    except Exception:  # noqa: BLE001  콘솔이 없거나 글자를 못 쓰는 환경에서도 서비스는 계속
+        pass
     try:
         _file_log.info(f"{now:%Y-%m-%d %H:%M:%S} [{level}] {agent}: {message}")
     except Exception:  # noqa: BLE001  파일 로그 실패가 서비스를 멈추면 안 된다
