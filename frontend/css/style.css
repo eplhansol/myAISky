@@ -128,3 +128,12 @@ button:disabled { opacity: .55; cursor: wait; }
 .og-btn { flex: none; font-size: 12.5px; padding: 7px 12px; border-radius: 10px; }
 .og-warn { color: var(--warn); font-weight: 600; }
 .og-warn { color: var(--warn); font-weight: 600; }
+
+/* 위치 상자 정리: 라벨 + 지역 이름, 알릴 게 있을 때만 셋째 줄 */
+.origin { padding: 12px 14px; }
+.og-icon { font-size: 22px; width: 36px; height: 36px; display: grid; place-items: center;
+           background: #fff; border-radius: 10px; flex: none; }
+.og-label { font-size: 11.5px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+.origin .og-title { font-size: 15px; font-weight: 700; color: var(--ink); margin-top: 1px; }
+.origin .og-sub { font-size: 12px; color: var(--warn); margin-top: 3px; }
+.og-sub[hidden] { display: none; }

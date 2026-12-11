@@ -34,15 +34,17 @@ let locNote = '';   // 위치 권한 상태 안내
 
 function renderOrigin(w, isKma) {
   const mine = w.location_mode === 'browser';
-  $('origin').className = 'origin ' + (isKma ? 'kma' : 'alt');
-  const where = esc(w.area || (w.grid ? `격자 ${w.grid}` : '지역 확인 중'));
-  const tag = mine ? '<span class="og-tag mine">📍 내 위치</span>' : '<span class="og-tag">기본 위치</span>';
-  $('og-title').innerHTML = isKma
-    ? `${tag} ${esc(w.source)} · <b>${where}</b> 일대${w.stale ? ' · <span class="og-warn">기상청 응답이 없어 마지막 값 표시 중</span>' : ''}`
-    : `${tag} <b>${esc(w.source)}</b> · ${where} · 기상청 데이터를 받지 못했습니다`;
-  const coord = w.lat != null ? `칸 중심 북위 ${w.lat.toFixed(2)}° · 동경 ${w.lon.toFixed(2)}°` : '';
-  $('og-sub').textContent = [w.grid ? `격자 ${w.grid} (5km 칸)` : '', coord, '', w.provider, locNote]
-    .filter(Boolean).join(' · ');
+  $('origin').className = 'origin ' + (isKma && !w.stale ? 'kma' : 'alt');
+  $('og-icon').textContent = mine ? '📍' : '🏙️';
+  $('og-label').textContent = mine ? '내 위치' : '기본 위치';
+  $('og-title').textContent = w.area ? `${w.area} 일대` : '위치 확인 중';
+  // 알릴 게 있을 때만 한 줄 더 보인다
+  const note = !isKma ? '기상청 데이터를 받지 못해 예시 값을 보여 주는 중이에요'
+    : w.stale ? '기상청 응답이 없어 마지막으로 받은 값을 보여 주는 중이에요'
+    : mine ? ''          // 서버가 기억하는 내 위치를 보여 주는 중이면 권한 안내는 필요 없다
+    : locNote;
+  $('og-sub').textContent = note;
+  $('og-sub').hidden = !note;
   const btn = $('og-btn');
   btn.textContent = mine ? '기본 위치로' : '📍 내 위치로';
   btn.dataset.mode = mine ? 'reset' : 'locate';
@@ -67,7 +69,7 @@ function locate({silent = false} = {}) {
     }, {enableHighAccuracy: false, timeout: 10000, maximumAge: 10 * 60 * 1000});
   });
 }
-function alertNote() { $('og-sub').textContent = locNote; }
+function alertNote() { $('og-sub').textContent = locNote; $('og-sub').hidden = !locNote; }
 
 function renderForecast(fc) {
   const row = $('fc-row');
