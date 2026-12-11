@@ -25,8 +25,21 @@ function renderWeather(w) {
   if (w.rain_1h != null) parts.push(`1시간 강수 <b>${w.rain_1h}mm</b>`);
   $('w-meta').innerHTML = parts.join(' · ') || '–';
 
+  renderOrigin(w, isKma);
   renderForecast(w.forecast || []);
   drawChart(w.trend || []);
+}
+
+function renderOrigin(w, isKma) {
+  const coord = w.lat != null ? `북위 ${w.lat.toFixed(2)}° · 동경 ${w.lon.toFixed(2)}°` : '';
+  $('origin').className = 'origin ' + (isKma ? 'kma' : 'alt');
+  if (isKma) {
+    $('og-title').innerHTML = `기상청 · <b>${esc(w.area || '지역 확인 중')}</b> 일대`;
+    $('og-sub').textContent = [`격자 ${w.grid} (5km 칸)`, coord, '초단기실황 + 초단기예보', w.provider].filter(Boolean).join(' · ');
+  } else {
+    $('og-title').innerHTML = `<b>${esc(w.source)}</b> · 기상청 연결에 실패해 대체 소스를 보여 주는 중`;
+    $('og-sub').textContent = [coord, w.provider].filter(Boolean).join(' · ');
+  }
 }
 
 function renderForecast(fc) {

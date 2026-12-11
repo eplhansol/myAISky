@@ -112,3 +112,12 @@ button:disabled { opacity: .55; cursor: wait; }
 .dblog td:first-child { color: var(--muted); width: 44px; }
 
 @media (max-width: 600px) { .fc-row { grid-template-columns: repeat(3, 1fr); } }
+
+/* 데이터 출처(어느 기상청 격자) */
+.origin { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 11px 14px; border-radius: 12px;
+          background: #F1F6EF; border: 1px solid #D9E8D6; }
+.origin.alt { background: #FBF3E3; border-color: #F0DDB5; }
+.og-icon { font-size: 20px; }
+.og-title { font-size: 13.5px; color: var(--ink); }
+.og-title b { font-weight: 700; }
+.og-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }

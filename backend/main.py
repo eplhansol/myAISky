@@ -57,6 +57,27 @@ LOCATION = {
     "lat": float(os.getenv("MYAISKY_LAT", "37.5665")),
     "lon": float(os.getenv("MYAISKY_LON", "126.9780")),
 }
+def grid_to_latlon(nx: int, ny: int) -> tuple[float, float]:
+    """기상청 격자(nx, ny) → 위경도. 기상청 람베르트 정각원추도법 역변환(격자 간격 5km)."""
+    RE, GRID, SLAT1, SLAT2, OLON, OLAT, XO, YO = 6371.00877, 5.0, 30.0, 60.0, 126.0, 38.0, 43, 136
+    D = math.pi / 180
+    re = RE / GRID
+    s1, s2, olon, olat = SLAT1 * D, SLAT2 * D, OLON * D, OLAT * D
+    sn = math.log(math.cos(s1) / math.cos(s2)) / math.log(math.tan(math.pi / 4 + s2 / 2) / math.tan(math.pi / 4 + s1 / 2))
+    sf = math.tan(math.pi / 4 + s1 / 2) ** sn * math.cos(s1) / sn
+    ro = re * sf / math.tan(math.pi / 4 + olat / 2) ** sn
+    xn, yn = nx - XO, ro - (ny - YO)
+    ra = math.copysign(math.sqrt(xn * xn + yn * yn), sn)
+    alat = 2 * math.atan((re * sf / ra) ** (1 / sn)) - math.pi / 2
+    theta = 0.0 if xn == 0 else (math.pi / 2 if yn == 0 else math.atan2(xn, yn))
+    return round(alat / D, 4), round((theta / sn + olon) / D, 4)
+
+
+GRID_LAT, GRID_LON = grid_to_latlon(LOCATION["nx"], LOCATION["ny"])
+# 위경도를 따로 안 줬으면 Open-Meteo 추이 그래프도 기상청 격자와 같은 곳을 본다
+if not os.getenv("MYAISKY_LAT"):
+    LOCATION["lat"], LOCATION["lon"] = GRID_LAT, GRID_LON
+
 KMA_KEY = os.getenv("KMA_SERVICE_KEY", "").strip()
 KMA_BASE_URL = os.getenv("KMA_BASE_URL", "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0").rstrip("/")
 CACHE_SECONDS = 600     # 같은 데이터를 10분 안에 다시 받지 않는다
@@ -86,7 +107,11 @@ class WeatherData(BaseModel):
     condition: str                # 맑음·구름많음·흐림·비·눈 …
     icon: str
     source: str                   # 기상청 초단기실황 / Open-Meteo / 예시 데이터
+    provider: Optional[str] = None  # 제공 기관·서비스 이름
     grid: Optional[str] = None    # 기상청 격자 "nx,ny"
+    area: Optional[str] = None    # 격자가 가리키는 행정구역(예: 인천광역시 검단구 당하동)
+    lat: Optional[float] = None   # 격자 중심 위경도
+    lon: Optional[float] = None
     observed_at: str              # 관측(기준) 시각, KST ISO
     fetched_at: str               # 서버가 받은 시각, KST ISO
     trend: list[TrendPoint] = []  # 최근 12시간 + 앞으로 12시간 기온
@@ -121,6 +146,38 @@ SKY_MAP = {"1": ("맑음", "☀️", "🌙"), "3": ("구름많음", "⛅", "☁�
 
 class KmaError(RuntimeError):
     pass
+
+
+_area_cache: dict[str, Optional[str]] = {}
+
+
+def grid_area_name() -> Optional[str]:
+    """격자 중심 좌표의 행정구역 이름. OpenStreetMap Nominatim 으로 한 번만 찾고 기억해 둔다."""
+    key = f"{GRID_LAT},{GRID_LON}"
+    if key in _area_cache:
+        return _area_cache[key]
+    name = os.getenv("MYAISKY_AREA") or None   # 직접 지정하면 조회하지 않는다
+    if not name:
+        try:
+            r = requests.get("https://nominatim.openstreetmap.org/reverse",
+                             params={"format": "jsonv2", "lat": GRID_LAT, "lon": GRID_LON,
+                                     "zoom": 14, "accept-language": "ko"},
+                             headers={"User-Agent": "myAISky-dashboard/1.0"}, timeout=HTTP_TIMEOUT)
+            a = r.json().get("address", {})
+            parts = [a.get("province") or a.get("city") or a.get("state"),
+                     a.get("borough") or a.get("county") or a.get("city_district") or a.get("district"),
+                     a.get("quarter") or a.get("suburb") or a.get("village") or a.get("neighbourhood")]
+            name = " ".join(dict.fromkeys(p for p in parts if p)) or None
+            if not name:  # 주소 칸 이름이 다를 때: display_name 을 뒤집어 앞 세 덩어리
+                bits = [b.strip() for b in r.json().get("display_name", "").split(",")]
+                bits = [b for b in bits if b and not b.isdigit() and b != "대한민국"]
+                name = " ".join(reversed(bits[:3])) or None
+            log("WeatherAgent", "INFO", f"격자 {LOCATION['nx']},{LOCATION['ny']} 위치 확인 → {name}")
+        except Exception as e:  # noqa: BLE001
+            log("WeatherAgent", "WARN", f"격자 위치 이름 조회 실패: {e.__class__.__name__}")
+            return None  # 실패는 기억하지 않고 다음에 다시 시도
+    _area_cache[key] = name
+    return name
 
 
 def _kma_condition(pty: Optional[str], sky: Optional[str], hour: int) -> tuple[str, str]:
@@ -200,12 +257,16 @@ def fetch_kma_current() -> WeatherData:
         except (KeyError, ValueError):
             return None
 
+    area = grid_area_name()
+    # 지역 이름을 직접 정하지 않았으면 격자가 실제로 가리키는 곳(구·동)을 쓴다
+    place = os.getenv("MYAISKY_CITY") or (" ".join(area.split()[-2:]) if area else LOCATION["name"])
     return WeatherData(
-        location=LOCATION["name"],
+        location=place,
         temperature=float(obs["T1H"]),
         humidity=num("REH"), wind_speed=num("WSD"), rain_1h=num("RN1"),
         condition=cond, icon=icon, source="기상청 초단기실황",
-        grid=f"{LOCATION['nx']},{LOCATION['ny']}",
+        provider="기상청 단기예보 조회서비스 (공공데이터포털)",
+        grid=f"{LOCATION['nx']},{LOCATION['ny']}", area=area, lat=GRID_LAT, lon=GRID_LON,
         observed_at=observed.isoformat(), fetched_at=now.isoformat(),
         forecast=forecast,
     )
@@ -244,6 +305,7 @@ def fetch_open_meteo() -> WeatherData:
         location=LOCATION["name"], temperature=cur["temperature_2m"],
         humidity=cur.get("relative_humidity_2m"), wind_speed=cur.get("wind_speed_10m"),
         condition=cond, icon=icon, source="Open-Meteo",
+        provider="Open-Meteo (기상청 연결 실패 시 대체 소스)", lat=LOCATION["lat"], lon=LOCATION["lon"],
         observed_at=cur["time"] + ":00+09:00", fetched_at=datetime.now(KST).isoformat(),
         trend=trend,
     )
@@ -272,7 +334,7 @@ def get_weather(force: bool = False) -> WeatherData:
         return _cache["data"]
 
     log("WeatherAgent", "INFO",
-        f"{LOCATION['name']}(격자 {LOCATION['nx']},{LOCATION['ny']}) 기상청 데이터 수집 시작")
+        f"격자 {LOCATION['nx']},{LOCATION['ny']}" + (f"({_area_cache.get(f'{GRID_LAT},{GRID_LON}')})" if _area_cache.get(f"{GRID_LAT},{GRID_LON}") else "") + " 기상청 데이터 수집 시작")
     data: Optional[WeatherData] = None
 
     if KMA_KEY:
