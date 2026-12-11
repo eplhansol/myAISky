@@ -7,12 +7,13 @@
 기상청 단기예보 조회서비스(공공데이터포털)를 쓴다. 설정은 프로젝트 루트의 .env 또는 환경 변수:
   KMA_SERVICE_KEY  인증키(필수, .env 는 git 에 올라가지 않는다)
   KMA_BASE_URL     https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0
-  MYAISKY_NX / MYAISKY_NY   격자 좌표(기본 55, 127)
+  MYAISKY_NX / MYAISKY_NY   기본 격자 좌표(기본 60, 127 = 서울 시청). 브라우저 위치 허용 시 내 위치 격자를 쓴다
 기상청이 실패하면 키가 필요 없는 Open-Meteo, 그것도 실패하면 예시 값을 보여 준다.
 """
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import threading
@@ -49,10 +50,10 @@ def _load_dotenv(path: Path) -> None:
 
 _load_dotenv(BASE_DIR.parent / ".env")
 
-# 기본 위치: 서울(기상청 격자 55,127). 추이 그래프용 Open-Meteo 는 위경도를 쓴다
+# 기본 위치(위치 권한이 없을 때): 서울 시청 일대(기상청 격자 60,127). 브라우저가 내 위치를 알려 주면 그 격자로 바뀐다
 LOCATION = {
     "name": os.getenv("MYAISKY_CITY", "서울"),
-    "nx": int(os.getenv("MYAISKY_NX", "55")),
+    "nx": int(os.getenv("MYAISKY_NX", "60")),
     "ny": int(os.getenv("MYAISKY_NY", "127")),
     "lat": float(os.getenv("MYAISKY_LAT", "37.5665")),
     "lon": float(os.getenv("MYAISKY_LON", "126.9780")),
@@ -73,10 +74,49 @@ def grid_to_latlon(nx: int, ny: int) -> tuple[float, float]:
     return round(alat / D, 4), round((theta / sn + olon) / D, 4)
 
 
-GRID_LAT, GRID_LON = grid_to_latlon(LOCATION["nx"], LOCATION["ny"])
-# 위경도를 따로 안 줬으면 Open-Meteo 추이 그래프도 기상청 격자와 같은 곳을 본다
-if not os.getenv("MYAISKY_LAT"):
-    LOCATION["lat"], LOCATION["lon"] = GRID_LAT, GRID_LON
+def latlon_to_grid(lat: float, lon: float) -> tuple[int, int]:
+    """위경도 → 기상청 격자(nx, ny). grid_to_latlon 의 정변환."""
+    RE, GRID, SLAT1, SLAT2, OLON, OLAT, XO, YO = 6371.00877, 5.0, 30.0, 60.0, 126.0, 38.0, 43, 136
+    D = math.pi / 180
+    re = RE / GRID
+    s1, s2, olon, olat = SLAT1 * D, SLAT2 * D, OLON * D, OLAT * D
+    sn = math.log(math.cos(s1) / math.cos(s2)) / math.log(math.tan(math.pi / 4 + s2 / 2) / math.tan(math.pi / 4 + s1 / 2))
+    sf = math.tan(math.pi / 4 + s1 / 2) ** sn * math.cos(s1) / sn
+    ro = re * sf / math.tan(math.pi / 4 + olat / 2) ** sn
+    ra = re * sf / math.tan(math.pi / 4 + lat * D / 2) ** sn
+    theta = lon * D - olon
+    if theta > math.pi:
+        theta -= 2 * math.pi
+    if theta < -math.pi:
+        theta += 2 * math.pi
+    theta *= sn
+    return int(ra * math.sin(theta) + XO + 0.5), int(ro - ra * math.cos(theta) + YO + 0.5)
+
+
+# 기상청 격자 범위(한반도 영역). 밖이면 기상청 자료가 없다
+GRID_NX_RANGE, GRID_NY_RANGE = (1, 149), (1, 253)
+# 브라우저가 알려 준 내 위치의 격자를 기억하는 파일(정확한 좌표는 저장하지 않는다)
+LOCATION_FILE = BASE_DIR / "my_location.json"
+LOCATION_MODE = "default"   # default = .env 기본 위치 · browser = 브라우저가 알려 준 내 위치
+GRID_LAT, GRID_LON = 0.0, 0.0
+
+
+def _apply_grid(nx: int, ny: int) -> None:
+    """현재 격자를 바꾸고, 그래프용 위경도도 그 격자 중심으로 맞춘다."""
+    global GRID_LAT, GRID_LON
+    LOCATION["nx"], LOCATION["ny"] = nx, ny
+    GRID_LAT, GRID_LON = grid_to_latlon(nx, ny)
+    if LOCATION_MODE == "browser" or not os.getenv("MYAISKY_LAT"):
+        LOCATION["lat"], LOCATION["lon"] = GRID_LAT, GRID_LON
+
+
+_apply_grid(LOCATION["nx"], LOCATION["ny"])
+try:  # 지난번에 브라우저가 알려 준 위치가 있으면 그걸로 시작(자동 수집도 그 위치)
+    _saved = json.loads(LOCATION_FILE.read_text(encoding="utf-8"))
+    LOCATION_MODE = "browser"
+    _apply_grid(int(_saved["nx"]), int(_saved["ny"]))
+except (OSError, ValueError, KeyError):
+    pass
 
 KMA_KEY = os.getenv("KMA_SERVICE_KEY", "").strip()
 KMA_BASE_URL = os.getenv("KMA_BASE_URL", "https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0").rstrip("/")
@@ -109,7 +149,8 @@ class WeatherData(BaseModel):
     source: str                   # 기상청 초단기실황 / Open-Meteo / 예시 데이터
     provider: Optional[str] = None  # 제공 기관·서비스 이름
     grid: Optional[str] = None    # 기상청 격자 "nx,ny"
-    area: Optional[str] = None    # 격자가 가리키는 행정구역(예: 인천광역시 검단구 당하동)
+    area: Optional[str] = None    # 격자가 가리키는 행정구역(예: 서울특별시 종로구 익선동)
+    location_mode: str = "default"  # browser = 내 위치 · default = .env 기본 위치
     lat: Optional[float] = None   # 격자 중심 위경도
     lon: Optional[float] = None
     observed_at: str              # 관측(기준) 시각, KST ISO
@@ -156,7 +197,8 @@ def grid_area_name() -> Optional[str]:
     key = f"{GRID_LAT},{GRID_LON}"
     if key in _area_cache:
         return _area_cache[key]
-    name = os.getenv("MYAISKY_AREA") or None   # 직접 지정하면 조회하지 않는다
+    # 기본 위치에서만 직접 지정한 이름을 쓴다(내 위치일 때는 늘 실제 격자 위치를 찾는다)
+    name = (os.getenv("MYAISKY_AREA") or None) if LOCATION_MODE == "default" else None
     if not name:
         try:
             r = requests.get("https://nominatim.openstreetmap.org/reverse",
@@ -259,7 +301,8 @@ def fetch_kma_current() -> WeatherData:
 
     area = grid_area_name()
     # 지역 이름을 직접 정하지 않았으면 격자가 실제로 가리키는 곳(구·동)을 쓴다
-    place = os.getenv("MYAISKY_CITY") or (" ".join(area.split()[-2:]) if area else LOCATION["name"])
+    custom = os.getenv("MYAISKY_CITY") if LOCATION_MODE == "default" else None
+    place = custom or (" ".join(area.split()[-2:]) if area else f"격자 {LOCATION['nx']},{LOCATION['ny']}")
     return WeatherData(
         location=place,
         temperature=float(obs["T1H"]),
@@ -360,9 +403,12 @@ def get_weather(force: bool = False) -> WeatherData:
         data = demo_weather()
         log("WeatherAgent", "WARN", "외부 API에 닿지 않아 예시 데이터로 표시")
     else:
+        data.grid = data.grid or f"{LOCATION['nx']},{LOCATION['ny']}"
+        data.area = data.area or grid_area_name()
         log("WeatherAgent", "OK", f"{data.source} · {data.temperature:.1f}℃ {data.condition}")
         save_to_db(data)
 
+    data.location_mode = LOCATION_MODE
     _stats["syncs"] += 1
     _cache.update(data=data, at=now_ts)
     if data.trend:
@@ -377,10 +423,10 @@ def save_to_db(w: WeatherData) -> Optional[dict]:
     timestamp 는 관측 시각이다. 같은 관측 시각은 한 번만 넣어서 10분마다 받아도 중복이 쌓이지 않는다.
     """
     try:
-        if db.has_timestamp(w.observed_at):
-            log("StorageAgent", "INFO", f"{w.observed_at[11:16]} 관측분은 이미 적재됨")
+        if db.has_timestamp(w.observed_at, w.grid):
+            log("StorageAgent", "INFO", f"{w.observed_at[11:16]} 관측분(격자 {w.grid})은 이미 적재됨")
             return None
-        row = db.insert_log(w.temperature, w.condition, w.observed_at)
+        row = db.insert_log(w.temperature, w.condition, w.observed_at, grid=w.grid, area=w.area)
         log("StorageAgent", "OK", f"weather_logs #{row['id']} 적재 · {w.temperature:.1f}℃ {w.condition}")
         return row
     except Exception as e:  # noqa: BLE001
@@ -439,6 +485,13 @@ class WeatherLog(BaseModel):
     temperature: float
     condition: str
     timestamp: str
+    grid: Optional[str] = None
+    area: Optional[str] = None
+
+
+class LocationIn(BaseModel):
+    lat: float = Field(..., ge=-90, le=90)
+    lon: float = Field(..., ge=-180, le=180)
 
 
 class WeatherLogIn(BaseModel):
@@ -451,6 +504,37 @@ class WeatherLogIn(BaseModel):
 def api_weather():
     """현재 기상 데이터(JSON)."""
     return get_weather()
+
+
+@app.post("/api/location", response_model=WeatherData)
+def api_set_location(body: LocationIn):
+    """브라우저가 알려 준 내 위치(위경도)를 기상청 격자로 바꿔 그 칸의 날씨를 돌려준다.
+
+    정확한 좌표는 저장하지도 바깥으로 보내지도 않는다. 격자(5km 칸) 번호만 기억하고,
+    기상청·Open-Meteo·지역 이름 조회에는 그 칸의 중심 좌표만 쓴다.
+    """
+    global LOCATION_MODE
+    nx, ny = latlon_to_grid(body.lat, body.lon)
+    if not (GRID_NX_RANGE[0] <= nx <= GRID_NX_RANGE[1] and GRID_NY_RANGE[0] <= ny <= GRID_NY_RANGE[1]):
+        raise HTTPException(status_code=422, detail="기상청 격자 범위(한반도) 밖의 위치입니다")
+    changed = (nx, ny) != (LOCATION["nx"], LOCATION["ny"]) or LOCATION_MODE != "browser"
+    LOCATION_MODE = "browser"
+    _apply_grid(nx, ny)
+    LOCATION_FILE.write_text(json.dumps({"nx": nx, "ny": ny}), encoding="utf-8")
+    if changed:
+        log("LocationAgent", "OK", f"내 위치 → 격자 {nx},{ny}")
+    return get_weather(force=changed)
+
+
+@app.delete("/api/location", response_model=WeatherData)
+def api_reset_location():
+    """내 위치를 잊고 .env 의 기본 위치로 돌아간다."""
+    global LOCATION_MODE
+    LOCATION_MODE = "default"
+    LOCATION_FILE.unlink(missing_ok=True)
+    _apply_grid(int(os.getenv("MYAISKY_NX", "60")), int(os.getenv("MYAISKY_NY", "127")))
+    log("LocationAgent", "INFO", f"기본 위치로 되돌림 → 격자 {LOCATION['nx']},{LOCATION['ny']}")
+    return get_weather(force=True)
 
 
 @app.post("/api/sync", response_model=WeatherData)

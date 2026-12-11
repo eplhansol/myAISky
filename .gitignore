@@ -22,3 +22,6 @@ logs/
 
 # 예시 파일은 올린다(값은 비워 둠)
 !.env.example
+
+# 내 위치 격자(개인 정보)
+backend/my_location.json
