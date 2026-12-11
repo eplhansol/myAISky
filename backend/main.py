@@ -246,15 +246,29 @@ def _kma_call(operation: str, base: datetime, minute: str, rows: int = 100, retr
             "base_date": b.strftime("%Y%m%d"), "base_time": b.strftime("%H") + minute,
             "nx": LOCATION["nx"], "ny": LOCATION["ny"],
         }
-        r = requests.get(f"{KMA_BASE_URL}/{operation}", params=params, timeout=HTTP_TIMEOUT)
-        r.raise_for_status()
+        # requests 예외 문구에는 serviceKey 가 든 URL 이 들어가므로 상태 코드·예외 이름만 남긴다
+        try:
+            r = requests.get(f"{KMA_BASE_URL}/{operation}", params=params, timeout=HTTP_TIMEOUT)
+            r.raise_for_status()
+        except requests.HTTPError as e:
+            raise KmaError(f"{operation} HTTP {e.response.status_code if e.response is not None else '?'}") from None
+        except requests.RequestException as e:
+            raise KmaError(f"{operation} 연결 실패: {e.__class__.__name__}") from None
         try:
             res = r.json()["response"]
+            code, last_msg = res["header"]["resultCode"], res["header"]["resultMsg"]
         except ValueError:  # 키 오류 등은 JSON 대신 XML 로 온다
-            raise KmaError(f"{operation} 응답이 JSON 이 아님: {r.text[:120]}")
-        code, last_msg = res["header"]["resultCode"], res["header"]["resultMsg"]
+            raise KmaError(f"{operation} 응답이 JSON 이 아님: {r.text[:120]}") from None
+        except (KeyError, TypeError):
+            raise KmaError(f"{operation} 응답 구조가 다름(header 없음)") from None
         if code == "00":
-            return res["body"]["items"]["item"]
+            try:
+                items = res["body"]["items"]["item"]
+            except (KeyError, TypeError):
+                items = None
+            if not items:
+                raise KmaError(f"{operation} 응답에 items 없음")
+            return items
         if code != "03":  # 03 = NO_DATA(아직 발표 전)
             break
     raise KmaError(f"{operation} 실패: {last_msg}")
