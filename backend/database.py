@@ -79,3 +79,9 @@ def get_log(log_id: int) -> Optional[dict]:
 def count_logs() -> int:
     with get_conn() as conn:
         return conn.execute("SELECT COUNT(*) FROM weather_logs").fetchone()[0]
+
+
+def has_timestamp(timestamp: str) -> bool:
+    """같은 관측 시각이 이미 적재돼 있는지."""
+    with get_conn() as conn:
+        return conn.execute("SELECT 1 FROM weather_logs WHERE timestamp = ? LIMIT 1", (str(timestamp),)).fetchone() is not None

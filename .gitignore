@@ -19,3 +19,6 @@ logs/
 *.db-journal
 *.db-wal
 *.db-shm
+
+# 예시 파일은 올린다(값은 비워 둠)
+!.env.example

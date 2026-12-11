@@ -21,12 +21,12 @@
     <div class="card stat"><div class="label">현재 기온</div><div class="value" id="s-temp">–</div><div class="hint" id="s-loc">불러오는 중</div></div>
     <div class="card stat"><div class="label">습도</div><div class="value" id="s-hum">–</div><div class="hint">상대습도</div></div>
     <div class="card stat"><div class="label">풍속</div><div class="value" id="s-wind">–</div><div class="hint">지상 10m</div></div>
-    <div class="card stat"><div class="label">동기화</div><div class="value" id="s-sync">–</div><div class="hint" id="s-src">데이터 소스</div></div>
+    <div class="card stat"><div class="label">DB 적재</div><div class="value" id="s-db">–</div><div class="hint" id="s-src">10분마다 자동 수집</div></div>
   </section>
 
   <section class="main">
     <div class="card">
-      <h2>실시간 기상 분석 <em id="obs">–</em></h2>
+      <h2><span>실시간 기상 분석 <span class="src" id="w-src">연결 중</span></span> <em id="obs">–</em></h2>
       <div class="now">
         <div class="icon" id="w-icon">🌤️</div>
         <div>
@@ -37,11 +37,20 @@
           <div class="meta" id="w-meta">–</div>
         </div>
       </div>
+      <div class="fc">
+        <div class="fc-head">기상청 초단기예보 <em>앞으로 6시간</em></div>
+        <div class="fc-row" id="fc-row"><div class="fc-empty">예보를 불러오는 중</div></div>
+      </div>
       <div class="chart">
         <h2 style="margin:0 0 6px">온도 트렌드 <em>지난 12시간 · 앞으로 12시간</em></h2>
         <svg id="chart" viewBox="0 0 640 190" preserveAspectRatio="none"></svg>
       </div>
       <div class="insight" id="insight">분석 대기 중</div>
+      <div class="dblog">
+        <div class="fc-head">SQLite 적재 기록 <em id="db-total">weather_logs</em></div>
+        <table><thead><tr><th>#</th><th>관측 시각</th><th>기온</th><th>날씨</th></tr></thead>
+        <tbody id="db-rows"><tr><td colspan="4" class="fc-empty">기록 없음</td></tr></tbody></table>
+      </div>
     </div>
 
     <div class="card logs">

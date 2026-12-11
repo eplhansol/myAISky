@@ -85,3 +85,30 @@ button:disabled { opacity: .55; cursor: wait; }
   .main { grid-template-columns: 1fr; }
   header { flex-direction: column; }
 }
+
+/* ── 기상청 연동 표시 ─────────────────────────────── */
+.src { display: inline-block; margin-left: 8px; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600;
+       vertical-align: 2px; background: #EFEADF; color: var(--muted); }
+.src.kma { background: #E3F0E6; color: var(--ok); }
+.src.alt { background: #FBEFD9; color: var(--warn); }
+.now .meta b { color: var(--ink); font-weight: 600; }
+
+.fc { margin-top: 14px; }
+.fc-head { font-size: 13px; font-weight: 700; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: baseline; }
+.fc-head em { font-style: normal; font-size: 12px; color: var(--muted); font-weight: 500; }
+.fc-row { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.fc-cell { background: var(--cream); border: 1px solid var(--cream-2); border-radius: 12px; padding: 10px 4px; text-align: center; }
+.fc-cell .ft { font-size: 11px; color: var(--muted); }
+.fc-cell .fi { font-size: 22px; line-height: 1.5; }
+.fc-cell .fv { font-size: 15px; font-weight: 700; }
+.fc-cell .fcn { font-size: 11px; color: var(--muted); margin-top: 1px; }
+.fc-empty { grid-column: 1 / -1; font-size: 12px; color: var(--muted); padding: 10px 0; text-align: center; }
+
+.dblog { margin-top: 16px; }
+.dblog table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.dblog th { text-align: left; font-size: 11px; font-weight: 600; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.dblog td { padding: 7px 8px; border-bottom: 1px solid var(--cream-2); font-variant-numeric: tabular-nums; }
+.dblog tbody tr:first-child td { background: #F3F7FA; }
+.dblog td:first-child { color: var(--muted); width: 44px; }
+
+@media (max-width: 600px) { .fc-row { grid-template-columns: repeat(3, 1fr); } }
