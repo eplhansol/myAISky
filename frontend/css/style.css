@@ -126,3 +126,5 @@ button:disabled { opacity: .55; cursor: wait; }
           background: #E9E4D8; color: var(--muted); vertical-align: 1px; }
 .og-tag.mine { background: #DCE7F0; color: #2F5373; }
 .og-btn { flex: none; font-size: 12.5px; padding: 7px 12px; border-radius: 10px; }
+.og-warn { color: var(--warn); font-weight: 600; }
+.og-warn { color: var(--warn); font-weight: 600; }

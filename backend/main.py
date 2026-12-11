@@ -8,7 +8,9 @@
   KMA_SERVICE_KEY  인증키(필수, .env 는 git 에 올라가지 않는다)
   KMA_BASE_URL     https://apis.data.go.kr/1360000/VilageFcstInfoService_2.0
   MYAISKY_NX / MYAISKY_NY   기본 격자 좌표(기본 60, 127 = 서울 시청). 브라우저 위치 허용 시 내 위치 격자를 쓴다
-기상청이 실패하면 키가 필요 없는 Open-Meteo, 그것도 실패하면 예시 값을 보여 준다.
+데이터 출처는 Korea Meteorological Administration (KMA) 하나다.
+  현재값·지난 12시간: 초단기실황(getUltraSrtNcst) · 앞으로 6시간: 초단기예보 · 앞으로 12시간 그래프: 단기예보
+기상청이 잠시 실패하면 마지막으로 받은 값을 그대로 보여 주고, 한 번도 못 받았으면 예시 값을 보여 준다.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import os
 import threading
 from collections import deque
 from contextlib import asynccontextmanager
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -55,8 +58,6 @@ LOCATION = {
     "name": os.getenv("MYAISKY_CITY", "서울"),
     "nx": int(os.getenv("MYAISKY_NX", "60")),
     "ny": int(os.getenv("MYAISKY_NY", "127")),
-    "lat": float(os.getenv("MYAISKY_LAT", "37.5665")),
-    "lon": float(os.getenv("MYAISKY_LON", "126.9780")),
 }
 def grid_to_latlon(nx: int, ny: int) -> tuple[float, float]:
     """기상청 격자(nx, ny) → 위경도. 기상청 람베르트 정각원추도법 역변환(격자 간격 5km)."""
@@ -102,12 +103,10 @@ GRID_LAT, GRID_LON = 0.0, 0.0
 
 
 def _apply_grid(nx: int, ny: int) -> None:
-    """현재 격자를 바꾸고, 그래프용 위경도도 그 격자 중심으로 맞춘다."""
+    """현재 격자를 바꾸고, 표시·지역 이름용 위경도를 그 격자 중심으로 맞춘다."""
     global GRID_LAT, GRID_LON
     LOCATION["nx"], LOCATION["ny"] = nx, ny
     GRID_LAT, GRID_LON = grid_to_latlon(nx, ny)
-    if LOCATION_MODE == "browser" or not os.getenv("MYAISKY_LAT"):
-        LOCATION["lat"], LOCATION["lon"] = GRID_LAT, GRID_LON
 
 
 _apply_grid(LOCATION["nx"], LOCATION["ny"])
@@ -146,7 +145,7 @@ class WeatherData(BaseModel):
     rain_1h: Optional[float] = None  # 1시간 강수량(mm)
     condition: str                # 맑음·구름많음·흐림·비·눈 …
     icon: str
-    source: str                   # 기상청 초단기실황 / Open-Meteo / 예시 데이터
+    source: str                   # Korea Meteorological Administration (KMA) / 예시 데이터
     provider: Optional[str] = None  # 제공 기관·서비스 이름
     grid: Optional[str] = None    # 기상청 격자 "nx,ny"
     area: Optional[str] = None    # 격자가 가리키는 행정구역(예: 서울특별시 종로구 익선동)
@@ -155,7 +154,9 @@ class WeatherData(BaseModel):
     lon: Optional[float] = None
     observed_at: str              # 관측(기준) 시각, KST ISO
     fetched_at: str               # 서버가 받은 시각, KST ISO
-    trend: list[TrendPoint] = []  # 최근 12시간 + 앞으로 12시간 기온
+    trend: list[TrendPoint] = []  # 지난 12시간(실황) + 지금 + 앞으로 12시간(단기예보) 기온
+    trend_now: Optional[int] = None  # trend 에서 '지금'의 자리
+    stale: bool = False           # 기상청이 잠시 실패해 마지막 값을 다시 보여 주는 중
     forecast: list[ForecastPoint] = []  # 기상청 초단기예보 앞으로 6시간
 
 
@@ -231,14 +232,17 @@ def _kma_condition(pty: Optional[str], sky: Optional[str], hour: int) -> tuple[s
     return name, night_icon if night else day_icon
 
 
-def _kma_call(operation: str, base: datetime, minute: str) -> list[dict]:
-    """기상청 API 한 번 호출. 아직 발표 전(NO_DATA)이면 한 시간 앞 발표분으로 한 번 더 시도한다."""
+SOURCE_KMA = "Korea Meteorological Administration (KMA)"
+
+
+def _kma_call(operation: str, base: datetime, minute: str, rows: int = 100, retry_hours: int = 1) -> list[dict]:
+    """기상청 API 한 번 호출. 아직 발표 전(NO_DATA)이면 retry_hours 앞 발표분으로 한 번 더 시도한다(0이면 안 함)."""
     last_msg = ""
-    for back in (0, 1):
+    for back in ((0, retry_hours) if retry_hours else (0,)):
         b = base - timedelta(hours=back)
         params = {
             "serviceKey": KMA_KEY,          # 환경 변수(.env)의 인증키
-            "pageNo": 1, "numOfRows": 100, "dataType": "JSON",
+            "pageNo": 1, "numOfRows": rows, "dataType": "JSON",
             "base_date": b.strftime("%Y%m%d"), "base_time": b.strftime("%H") + minute,
             "nx": LOCATION["nx"], "ny": LOCATION["ny"],
         }
@@ -254,6 +258,72 @@ def _kma_call(operation: str, base: datetime, minute: str) -> list[dict]:
         if code != "03":  # 03 = NO_DATA(아직 발표 전)
             break
     raise KmaError(f"{operation} 실패: {last_msg}")
+
+
+_past_cache: dict[tuple, float] = {}     # (nx, ny, 관측 시각) → 기온. 지난 관측값은 바뀌지 않는다
+_vilage_cache: dict[tuple, dict] = {}    # (nx, ny, 발표 시각) → {예보 시각: 기온}
+
+
+def kma_past_temps(obs_base: datetime, hours: int = 12) -> list[tuple[datetime, float]]:
+    """지난 hours 시간의 매시 정각 기온(초단기실황). 한 번 받은 시각은 기억해서 다시 부르지 않는다."""
+    nx, ny = LOCATION["nx"], LOCATION["ny"]
+    times = [obs_base - timedelta(hours=h) for h in range(hours, 0, -1)]
+    missing = [t for t in times if (nx, ny, t) not in _past_cache]
+
+    def one(t: datetime) -> None:
+        try:
+            items = _kma_call("getUltraSrtNcst", t, "00", retry_hours=0)
+            v = next(float(i["obsrValue"]) for i in items if i["category"] == "T1H")
+            _past_cache[(nx, ny, t)] = v
+        except Exception:  # noqa: BLE001 — 빠진 시각은 그래프에서 건너뛴다
+            pass
+
+    if missing:
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            list(ex.map(one, missing))
+    return [(t, _past_cache[(nx, ny, t)]) for t in times if (nx, ny, t) in _past_cache]
+
+
+def kma_future_temps(obs_base: datetime, hours: int = 12) -> list[tuple[datetime, float]]:
+    """앞으로 hours 시간의 매시 기온(단기예보 getVilageFcst 의 TMP).
+
+    단기예보는 02·05·08·11·14·17·20·23시 발표, 약 10분 뒤 제공. 가장 최근 발표분을 쓰고 발표 시각마다 한 번만 받는다.
+    """
+    now = datetime.now(KST) - timedelta(minutes=15)
+    issue_hours = [2, 5, 8, 11, 14, 17, 20, 23]
+    past_issues = [h for h in issue_hours if h <= now.hour]
+    base = (now.replace(hour=past_issues[-1]) if past_issues
+            else (now - timedelta(days=1)).replace(hour=23)).replace(minute=0, second=0, microsecond=0)
+    key = (LOCATION["nx"], LOCATION["ny"], base)
+    if key not in _vilage_cache:
+        items = _kma_call("getVilageFcst", base, "00", rows=1000, retry_hours=3)
+        temps = {}
+        for i in items:
+            if i["category"] == "TMP":
+                t = datetime.strptime(i["fcstDate"] + i["fcstTime"], "%Y%m%d%H%M").replace(tzinfo=KST)
+                temps[t] = float(i["fcstValue"])
+        _vilage_cache.clear()          # 지난 발표분은 버린다
+        _vilage_cache[key] = temps
+    temps = _vilage_cache[key]
+    want = [obs_base + timedelta(hours=h) for h in range(1, hours + 1)]
+    return [(t, temps[t]) for t in want if t in temps]
+
+
+def kma_trend(w: "WeatherData") -> None:
+    """지난 12시간 실황 + 지금 + 앞으로 12시간 단기예보로 기온 추이를 채운다."""
+    obs = datetime.fromisoformat(w.observed_at)
+    pts: list[TrendPoint] = []
+    try:
+        pts += [TrendPoint(time=t.strftime("%H:%M"), temperature=v) for t, v in kma_past_temps(obs)]
+    except Exception as e:  # noqa: BLE001
+        log("WeatherAgent", "WARN", f"지난 12시간 실황 일부 실패: {e.__class__.__name__}")
+    now_idx = len(pts)
+    pts.append(TrendPoint(time=obs.strftime("%H:%M"), temperature=w.temperature))
+    try:
+        pts += [TrendPoint(time=t.strftime("%H:%M"), temperature=v) for t, v in kma_future_temps(obs)]
+    except Exception as e:  # noqa: BLE001
+        log("WeatherAgent", "WARN", f"단기예보(앞으로 12시간) 실패: {e}")
+    w.trend, w.trend_now = pts, now_idx
 
 
 def fetch_kma_current() -> WeatherData:
@@ -307,60 +377,21 @@ def fetch_kma_current() -> WeatherData:
         location=place,
         temperature=float(obs["T1H"]),
         humidity=num("REH"), wind_speed=num("WSD"), rain_1h=num("RN1"),
-        condition=cond, icon=icon, source="기상청 초단기실황",
-        provider="기상청 단기예보 조회서비스 (공공데이터포털)",
+        condition=cond, icon=icon, source=SOURCE_KMA,
+        provider="기상청 초단기실황 getUltraSrtNcst · 단기예보 조회서비스(공공데이터포털)",
         grid=f"{LOCATION['nx']},{LOCATION['ny']}", area=area, lat=GRID_LAT, lon=GRID_LON,
         observed_at=observed.isoformat(), fetched_at=now.isoformat(),
         forecast=forecast,
     )
 
 
-# ── Open-Meteo (키 불필요) ───────────────────────────────────
-WMO_MAP = [((0,), "맑음", "☀️"), ((1, 2), "구름 조금", "🌤️"), ((3,), "흐림", "☁️"),
-           ((45, 48), "안개", "🌫️"), ((51, 53, 55, 56, 57), "이슬비", "🌦️"),
-           ((61, 63, 65, 66, 67, 80, 81, 82), "비", "🌧️"),
-           ((71, 73, 75, 77, 85, 86), "눈", "❄️"), ((95, 96, 99), "뇌우", "⛈️")]
-
-
-def _wmo(code: int) -> tuple[str, str]:
-    for codes, name, icon in WMO_MAP:
-        if code in codes:
-            return name, icon
-    return "알 수 없음", "🌡️"
-
-
-def fetch_open_meteo() -> WeatherData:
-    """Open-Meteo 로 현재 날씨와 앞뒤 12시간 기온을 받는다."""
-    params = {
-        "latitude": LOCATION["lat"], "longitude": LOCATION["lon"],
-        "current": "temperature_2m,relative_humidity_2m,weather_code,wind_speed_10m",
-        "hourly": "temperature_2m", "past_hours": 12, "forecast_hours": 13,
-        "wind_speed_unit": "ms", "timezone": "Asia/Seoul",
-    }
-    r = requests.get("https://api.open-meteo.com/v1/forecast", params=params, timeout=HTTP_TIMEOUT)
-    r.raise_for_status()
-    d = r.json()
-    cur = d["current"]
-    cond, icon = _wmo(int(cur["weather_code"]))
-    trend = [TrendPoint(time=t[-5:], temperature=v)
-             for t, v in zip(d["hourly"]["time"], d["hourly"]["temperature_2m"]) if v is not None]
-    return WeatherData(
-        location=LOCATION["name"], temperature=cur["temperature_2m"],
-        humidity=cur.get("relative_humidity_2m"), wind_speed=cur.get("wind_speed_10m"),
-        condition=cond, icon=icon, source="Open-Meteo",
-        provider="Open-Meteo (기상청 연결 실패 시 대체 소스)", lat=LOCATION["lat"], lon=LOCATION["lon"],
-        observed_at=cur["time"] + ":00+09:00", fetched_at=datetime.now(KST).isoformat(),
-        trend=trend,
-    )
-
-
 def demo_weather() -> WeatherData:
-    """네트워크가 막힌 샌드박스에서도 화면이 비지 않게 하는 예시 값."""
+    """기상청에 한 번도 닿지 못했을 때(키 없음·네트워크 차단) 화면이 비지 않게 하는 예시 값. DB 에는 넣지 않는다."""
     now = datetime.now(KST)
     trend = [TrendPoint(time=(now + timedelta(hours=h)).strftime("%H:00"),
                         temperature=round(4 + 3 * math.sin((now.hour + h - 9) / 24 * 6.283), 1))
              for h in range(-12, 13)]
-    return WeatherData(location=LOCATION["name"], temperature=trend[12].temperature, humidity=55,
+    return WeatherData(location=LOCATION["name"], temperature=trend[12].temperature, humidity=55, trend_now=12,
                        wind_speed=2.1, condition="예시 데이터", icon="🌤️", source="예시 데이터",
                        observed_at=now.isoformat(), fetched_at=now.isoformat(), trend=trend)
 
@@ -370,43 +401,45 @@ _cache: dict = {"data": None, "at": 0.0}
 _stats = {"syncs": 0, "failures": 0, "reports": 0, "started": datetime.now(KST)}
 
 
+_last_good: dict = {"data": None}
+
+
 def get_weather(force: bool = False) -> WeatherData:
-    """기상청 → Open-Meteo → 예시 순서로 시도한다. 10분 동안은 캐시를 돌려준다."""
+    """Korea Meteorological Administration (KMA) 에서 받는다. 10분 동안은 캐시를 돌려준다.
+
+    기상청이 실패하면 같은 격자의 마지막 값을 '이전 값'으로 보여 주고, 그것도 없으면 예시 값을 보여 준다.
+    """
     now_ts = datetime.now().timestamp()
     if not force and _cache["data"] and now_ts - _cache["at"] < CACHE_SECONDS:
         return _cache["data"]
 
-    log("WeatherAgent", "INFO",
-        f"격자 {LOCATION['nx']},{LOCATION['ny']}" + (f"({_area_cache.get(f'{GRID_LAT},{GRID_LON}')})" if _area_cache.get(f"{GRID_LAT},{GRID_LON}") else "") + " 기상청 데이터 수집 시작")
+    area_known = _area_cache.get(f"{GRID_LAT},{GRID_LON}")
+    log("WeatherAgent", "INFO", f"{SOURCE_KMA} 데이터 수집 시작 · 격자 {LOCATION['nx']},{LOCATION['ny']}"
+        + (f"({area_known})" if area_known else ""))
     data: Optional[WeatherData] = None
 
-    if KMA_KEY:
+    if not KMA_KEY:
+        log("WeatherAgent", "ERROR", "KMA_SERVICE_KEY 가 없습니다 (.env 확인)")
+    else:
         try:
             data = fetch_kma_current()
+            kma_trend(data)
         except Exception as e:  # noqa: BLE001
+            data = None
             _stats["failures"] += 1
-            log("WeatherAgent", "WARN", f"기상청 실패, 대체 소스 사용: {e}")
-    else:
-        log("WeatherAgent", "WARN", "KMA_SERVICE_KEY 가 없어 Open-Meteo 로 대신 받음")
+            log("WeatherAgent", "WARN", f"{SOURCE_KMA} 호출 실패: {e}")
 
-    # 24시간 기온 추이 그래프는 Open-Meteo(지난 12시간 + 앞으로 12시간)로 그린다
-    try:
-        om = fetch_open_meteo()
-        if data is None:
-            data = om
-        else:
-            data.trend = om.trend
-    except Exception as e:  # noqa: BLE001
-        log("WeatherAgent", "WARN", f"Open-Meteo 실패(추이 그래프 없음): {e.__class__.__name__}")
-
-    if data is None:
-        data = demo_weather()
-        log("WeatherAgent", "WARN", "외부 API에 닿지 않아 예시 데이터로 표시")
-    else:
-        data.grid = data.grid or f"{LOCATION['nx']},{LOCATION['ny']}"
-        data.area = data.area or grid_area_name()
+    grid = f"{LOCATION['nx']},{LOCATION['ny']}"
+    if data is not None:
         log("WeatherAgent", "OK", f"{data.source} · {data.temperature:.1f}℃ {data.condition}")
         save_to_db(data)
+        _last_good["data"] = data
+    elif _last_good["data"] is not None and _last_good["data"].grid == grid:
+        data = _last_good["data"].model_copy(update={"stale": True})
+        log("WeatherAgent", "WARN", f"이전 값 유지 (관측 {data.observed_at[11:16]})")
+    else:
+        data = demo_weather()
+        log("WeatherAgent", "WARN", "기상청 데이터를 받지 못해 예시 데이터로 표시")
 
     data.location_mode = LOCATION_MODE
     _stats["syncs"] += 1
@@ -442,9 +475,9 @@ def build_report(w: WeatherData) -> str:
              + (f" · 바람 {w.wind_speed:.1f}m/s" if w.wind_speed is not None else "")]
     if w.trend:
         temps = [p.temperature for p in w.trend]
-        future = [p.temperature for p in w.trend[len(w.trend) // 2:]]
+        future = [p.temperature for p in w.trend[(w.trend_now or 0):]] or [w.temperature]
         diff = future[-1] - future[0]
-        lines.append(f"앞뒤 24시간 최저 {min(temps):.1f}℃ / 최고 {max(temps):.1f}℃")
+        lines.append(f"지난 12시간~앞으로 12시간 최저 {min(temps):.1f}℃ / 최고 {max(temps):.1f}℃")
         lines.append("앞으로 12시간: " + ("오르는 추세" if diff > 1 else "내려가는 추세" if diff < -1 else "큰 변화 없음")
                      + f" ({diff:+.1f}℃)")
     return "\n".join(lines)
@@ -511,7 +544,7 @@ def api_set_location(body: LocationIn):
     """브라우저가 알려 준 내 위치(위경도)를 기상청 격자로 바꿔 그 칸의 날씨를 돌려준다.
 
     정확한 좌표는 저장하지도 바깥으로 보내지도 않는다. 격자(5km 칸) 번호만 기억하고,
-    기상청·Open-Meteo·지역 이름 조회에는 그 칸의 중심 좌표만 쓴다.
+    기상청에는 격자 번호만, 지역 이름 조회에는 그 칸의 중심 좌표만 쓴다.
     """
     global LOCATION_MODE
     nx, ny = latlon_to_grid(body.lat, body.lon)
